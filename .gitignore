@@ -1,0 +1,22 @@
+# Build output
+target/
+*.class
+*.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Runtime / temp
+*.log
+.temp/
+
+# Local secrets (never commit)
+docs/数据库配置.txt
+config/application-local.properties
+.env
+
+# OS
+.DS_Store
+Thumbs.db

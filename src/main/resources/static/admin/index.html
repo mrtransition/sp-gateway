@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sp-gateway 配置台</title>
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 7h16M4 12h10M4 17h7"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">sp-gateway 配置台</div>
+        <div class="brand-sub">SP_METHOD_CONFIG · SP_PARAM_DEF</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="btn btn-sm btn-ghost" id="btn-refresh" title="重新加载列表">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.2M21 12a9 9 0 0 1-15.5 6.2"/><path d="M18 3v4h-4M6 21v-4h4"/></svg>
+        刷新
+      </button>
+      <button type="button" class="btn btn-sm" id="btn-export" title="导出全部配置为可执行 SQL">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 12 5 5 5-5"/><path d="M5 21h14"/></svg>
+        导出
+      </button>
+      <button type="button" class="btn btn-sm btn-icon" id="btn-theme" title="切换深浅主题" aria-label="切换深浅主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.6M12 19.4V21M4.2 4.2l1.1 1.1M18.7 18.7l1.1 1.1M3 12h1.6M19.4 12H21M4.2 19.8l1.1-1.1M18.7 5.3l1.1-1.1"/></svg>
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" id="btn-new">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        新建
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="pane-list" aria-label="方法列表">
+      <div class="list-head">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input class="input" id="search" type="search" placeholder="搜索方法名 / 包名 / 过程名" autocomplete="off" aria-label="搜索方法">
+        </div>
+        <div class="select-wrap">
+          <select class="input" id="client-filter" aria-label="按调用方筛选" style="height:30px;font-size:12.5px"></select>
+        </div>
+        <div class="filter-row" role="group" aria-label="按启用状态筛选">
+          <button type="button" class="chip" data-filter="all" aria-pressed="true">全部<span class="n" id="cnt-all">0</span></button>
+          <button type="button" class="chip" data-filter="on" aria-pressed="false">启用<span class="n" id="cnt-on">0</span></button>
+          <button type="button" class="chip" data-filter="off" aria-pressed="false">停用<span class="n" id="cnt-off">0</span></button>
+        </div>
+      </div>
+      <div class="list-scroll" id="method-list" role="list"></div>
+      <div class="pager" id="pager" hidden></div>
+    </aside>
+
+    <main class="pane-detail" id="detail" aria-live="polite"></main>
+  </div>
+</div>
+
+<div class="preview" id="preview" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+  <div class="preview-card">
+    <div class="preview-head">
+      <div class="preview-title" id="preview-title">将要执行的 SQL</div>
+      <button type="button" class="btn btn-sm btn-icon btn-ghost" id="preview-close" style="margin-left:auto" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="preview-body"><pre id="preview-code"></pre></div>
+    <div class="preview-foot">
+      <span class="hint">MERGE 主表 + 参数整体重建，脚本可重复执行</span>
+      <button type="button" class="btn btn-sm" id="preview-copy">复制</button>
+      <button type="button" class="btn btn-sm btn-primary" id="preview-ok">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<datalist id="sql-types">
+  <option value="VARCHAR2"></option>
+  <option value="NUMBER"></option>
+  <option value="CURSOR"></option>
+  <option value="DATE"></option>
+  <option value="TIMESTAMP"></option>
+  <option value="CLOB"></option>
+  <option value="BLOB"></option>
+  <option value="CHAR"></option>
+  <option value="INTEGER"></option>
+  <option value="BOOLEAN"></option>
+  <option value="FLOAT"></option>
+</datalist>
+
+<script src="admin.js"></script>
+</body>
+</html>
