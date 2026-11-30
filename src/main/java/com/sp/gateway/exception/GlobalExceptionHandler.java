@@ -69,10 +69,54 @@ public class GlobalExceptionHandler {
                 return "过程或包不存在/未编译。请确认 SCHEMA_NAME/PACKAGE_NAME/PROCEDURE_NAME 正确，"
                      + "且过程在目标 schema 下有效。";
             case 1008:  // ORA-01008
-                return "参数未全部绑定。请检查请求 params 的键名是否与 SP_PARAM_DEF.PARAM_NAME 一致（大小写敏感）。";
+                return "参数未全部绑定。请检查请求 params 的键名是否与 SP_PARAM_DEF.API_NAME（对外名，留空即 PARAM_NAME）一致。"
+                     + "若刚改过配置表，请先调用 POST /actuator/sp-refresh/{methodName} 刷新缓存。";
+            case 1013:  // ORA-01013
+                return "语句被取消，通常是存储过程执行超时（sp-gateway.query-timeout-seconds / "
+                     + "sp-gateway.method-query-timeouts）。请优化过程或调整该方法允许的超时时间。";
             default:
                 return null;
         }
+    }
+
+    /** P1-2：调用方身份校验失败。不区分"方法不存在"与"无权访问"，避免越权探测。 */
+    @ExceptionHandler(ClientAuthException.class)
+    public ResponseEntity<Map<String, Object>> handleClientAuth(ClientAuthException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "CLIENT_NOT_AUTHORIZED");
+        body.put("message", "调用方未通过身份校验");
+        body.put("reason", ex.getReason());
+        body.put("hint", "请确认请求头 X-Client-Code 是否在允许范围内，"
+                + "以及在 client-auth-mode=secret 时 X-Client-Secret 是否与配置一致。");
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+    }
+
+    @ExceptionHandler(SpProcedureReportedException.class)
+    public ResponseEntity<Map<String, Object>> handleReported(SpProcedureReportedException ex) {
+        log.warn("SP reported failure: {}", ex.getMessage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "SP_PROCEDURE_ERROR");
+        body.put("method", ex.getMethodName());
+        String schema = ex.getSchemaName();
+        String proc;
+        if (schema != null && ex.getPackageName() != null) {
+            proc = schema + "." + ex.getPackageName() + "." + ex.getProcedureName();
+        } else if (ex.getPackageName() != null) {
+            proc = ex.getPackageName() + "." + ex.getProcedureName();
+        } else if (schema != null) {
+            proc = schema + "." + ex.getProcedureName();
+        } else {
+            proc = ex.getProcedureName();
+        }
+        body.put("procedure", proc);
+        body.put("schema", schema);
+        // 过程回填的原始错误码（可能是 -1745 这类负数），同时给出便于对照 ORA 文档的正数
+        body.put("reportedCode", ex.getReportedCode());
+        body.put("oraCode", ex.getOraCode());
+        body.put("message", ex.getReportedMessage());
+        body.put("hint", "存储过程已正常返回，但通过 OUT 参数回填了错误码。"
+                + "这类失败不会抛 JDBC 异常，需按 ORA 错误码排查过程内部逻辑。");
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
 
     @ExceptionHandler(ConfigConflictException.class)
@@ -105,6 +149,22 @@ public class GlobalExceptionHandler {
             body.put("hint", "未找到匹配的配置。请检查 methodName，以及请求头 X-Client-Code 是否与配置的调用方一致。");
         }
         return ResponseEntity.status(disabled ? HttpStatus.FORBIDDEN : HttpStatus.NOT_FOUND).body(body);
+    }
+
+    /**
+     * 参数与执行计划不匹配。
+     *
+     * 单独处理只为附加一条 hint：改过配置表却忘记刷新缓存时，网关仍持有旧计划，
+     * 表现为"库里配了 patientId，调用却报缺 P_PATIENT_ID"。这类问题单看报错很难
+     * 联想到缓存，因此显式提示。状态码仍是 400（请求问题，不是服务故障）。
+     */
+    @ExceptionHandler(ParamBindingException.class)
+    public ResponseEntity<Map<String, Object>> handleParamBinding(ParamBindingException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "BAD_REQUEST");
+        body.put("message", ex.getMessage());
+        body.put("hint", ParamBindingException.HINT);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

@@ -23,12 +23,23 @@ public class ExecutionPlan {
     private final List<ParamDefinition> params;
     /** 是否回退到了公共默认配置。 */
     private final boolean fallbackToDefault;
+    /** 计划版本号（P1-1）：配置变更时递增，用于缓存键与 SimpleJdbcCall 键的原子替换。 */
+    private final long version;
 
     public ExecutionPlan(String clientCode, String resolvedClientCode, String methodName,
                          String schemaName, String packageName,
                          String procedureName, BindMode bindMode, ResultMode resultMode,
                          TransactionMode transactionMode, List<ParamDefinition> params,
                          boolean fallbackToDefault) {
+        this(clientCode, resolvedClientCode, methodName, schemaName, packageName, procedureName,
+                bindMode, resultMode, transactionMode, params, fallbackToDefault, 0L);
+    }
+
+    public ExecutionPlan(String clientCode, String resolvedClientCode, String methodName,
+                         String schemaName, String packageName,
+                         String procedureName, BindMode bindMode, ResultMode resultMode,
+                         TransactionMode transactionMode, List<ParamDefinition> params,
+                         boolean fallbackToDefault, long version) {
         this.clientCode = clientCode;
         this.resolvedClientCode = resolvedClientCode;
         this.fallbackToDefault = fallbackToDefault;
@@ -40,6 +51,7 @@ public class ExecutionPlan {
         this.resultMode = resultMode;
         this.transactionMode = transactionMode;
         this.params = Collections.unmodifiableList(params);
+        this.version = version;
     }
 
     public String getClientCode() { return clientCode; }
@@ -53,6 +65,17 @@ public class ExecutionPlan {
     public ResultMode getResultMode() { return resultMode; }
     public TransactionMode getTransactionMode() { return transactionMode; }
     public List<ParamDefinition> getParams() { return params; }
+    public long getVersion() { return version; }
+
+    /** 返回附加了指定版本号的副本（缓存层在加载完成后回填）。 */
+    public ExecutionPlan withVersion(long version) {
+        if (this.version == version) {
+            return this;
+        }
+        return new ExecutionPlan(clientCode, resolvedClientCode, methodName, schemaName, packageName,
+                procedureName, bindMode, resultMode, transactionMode, params,
+                fallbackToDefault, version);
+    }
 
     @Override
     public String toString() {
@@ -61,6 +84,7 @@ public class ExecutionPlan {
                ", methodName='" + methodName + "', schema='" + schemaName +
                "', package='" + packageName + "', procedure='" + procedureName +
                "', bindMode=" + bindMode + ", resultMode=" + resultMode +
-               ", txMode=" + transactionMode + ", params=" + params.size() + "}";
+               ", txMode=" + transactionMode + ", params=" + params.size() +
+               ", version=" + version + "}";
     }
 }

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · sp-gateway 配置台</title>
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<div class="login-wrap">
+  <form class="login-card" id="login-form" autocomplete="on">
+    <div class="login-brand">
+      <div class="login-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="10.5" width="16" height="10" rx="2.2"/>
+          <path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/>
+        </svg>
+      </div>
+      <div>
+        <div class="login-title">sp-gateway 配置台</div>
+        <div class="login-sub">SP_METHOD_CONFIG · SP_PARAM_DEF</div>
+      </div>
+    </div>
+
+    <div class="login-field">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" autocomplete="username"
+             placeholder="admin" maxlength="64" required>
+    </div>
+
+    <div class="login-field">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password"
+             placeholder="••••••" maxlength="128" required>
+    </div>
+
+    <div class="login-error" id="login-error" role="alert" aria-live="polite"></div>
+
+    <button class="login-btn" id="login-btn" type="submit">登录</button>
+
+    <div class="login-foot">
+      首次部署默认账号 <b>admin</b> / <b>admin</b>，登录后请立即修改密码。<br>
+      连续 5 次密码错误将锁定 10 分钟。
+    </div>
+  </form>
+</div>
+<script src="login.js"></script>
+</body>
+</html>

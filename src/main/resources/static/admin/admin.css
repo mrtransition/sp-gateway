@@ -226,7 +226,7 @@ textarea.input{height:auto;min-height:58px;padding:7px 11px;resize:vertical;line
 .param-toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:9px 13px;border-bottom:1px solid var(--border);background:var(--surface)}
 .param-toolbar .spacer{margin-left:auto}
 .param-wrap{overflow-x:auto}
-.param-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.4px;min-width:520px}
+.param-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.4px;min-width:760px}
 .param-table thead th{
   text-align:left;font-size:10.5px;font-weight:660;letter-spacing:.5px;text-transform:uppercase;
   color:var(--faint);padding:7px 8px;border-bottom:1px solid var(--border);background:var(--surface-2);white-space:nowrap;
@@ -239,6 +239,8 @@ textarea.input{height:auto;min-height:58px;padding:7px 11px;resize:vertical;line
 .param-table tbody tr.drop-before{box-shadow:inset 0 2px 0 var(--accent)}
 .param-table .c-idx{width:46px;color:var(--faint);font-family:var(--mono);font-size:11px}
 .param-table .c-pos{width:64px}
+/* 过程名/对外名成对出现：各占一列，宽度均分 */
+.param-table .c-proc,.param-table .c-api{min-width:120px}
 .param-table .c-dir{width:96px}
 .param-table .c-req{width:46px;text-align:center}
 .param-table .c-act{width:34px;text-align:right}
@@ -383,3 +385,75 @@ textarea.input{height:auto;min-height:58px;padding:7px 11px;resize:vertical;line
 .mcard-ops svg{width:11px;height:11px}
 .link{color:var(--accent);text-decoration:none;font-weight:570;cursor:pointer}
 .link:hover{text-decoration:underline}
+
+/* ---- 模式选择：按钮 + 内嵌说明卡 ---- */
+.mode-panel{display:grid;grid-template-columns:1fr;gap:12px}
+.mode-doc{
+  margin-top:7px;padding:9px 11px;border-radius:8px;
+  background:var(--surface-2);border:1px solid var(--border);
+  font-size:11.8px;line-height:1.65;color:var(--muted);
+}
+.mode-doc-head{display:flex;align-items:baseline;gap:8px;margin-bottom:5px;flex-wrap:wrap}
+.mode-doc-title{
+  font-family:var(--mono);font-size:11.5px;font-weight:600;color:var(--accent);
+  letter-spacing:.02em;
+}
+.mode-doc-brief{color:var(--text);font-size:12px}
+.mode-doc-row{margin-top:3px;display:flex;gap:2px}
+.mode-doc-row b{color:var(--text);font-weight:600;white-space:nowrap;flex-shrink:0}
+.mode-doc-row span{color:var(--muted)}
+.mode-doc-warn{
+  margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);
+}
+.mode-doc-warn b,.mode-doc-warn span{color:var(--warn)}
+
+/* ---- 登录页 ---- */
+.login-wrap{
+  min-height:100vh;display:flex;align-items:center;justify-content:center;
+  padding:24px;background:var(--bg);
+}
+.login-card{
+  width:100%;max-width:372px;padding:30px 28px 24px;border-radius:14px;
+  background:var(--surface);border:1px solid var(--border);
+  box-shadow:0 10px 34px rgba(0,0,0,.10);
+}
+.login-brand{display:flex;align-items:center;gap:10px;margin-bottom:20px}
+.login-brand-mark{
+  width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+  background:var(--accent-soft);color:var(--accent);flex-shrink:0;
+}
+.login-title{font-size:15px;font-weight:600;color:var(--text)}
+.login-sub{font-size:11.5px;color:var(--faint);margin-top:1px}
+.login-field{margin-bottom:13px}
+.login-field label{display:block;font-size:11.8px;color:var(--muted);margin-bottom:5px}
+.login-field input{
+  width:100%;height:36px;padding:0 11px;border-radius:8px;
+  border:1px solid var(--border);background:var(--surface-2);color:var(--text);
+  font-size:13px;outline:none;transition:border-color .15s,box-shadow .15s;
+}
+.login-field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.login-error{
+  min-height:17px;font-size:11.8px;color:var(--danger);margin-bottom:9px;
+}
+.login-btn{
+  width:100%;height:36px;border-radius:8px;border:none;cursor:pointer;
+  background:var(--accent);color:#fff;font-size:13px;font-weight:500;
+  transition:opacity .15s;
+}
+.login-btn:hover:not(:disabled){opacity:.9}
+.login-btn:disabled{opacity:.6;cursor:default}
+.login-foot{
+  margin-top:16px;padding-top:12px;border-top:1px solid var(--border);
+  font-size:11px;color:var(--faint);line-height:1.6;
+}
+
+/* ---- 顶栏当前用户 ---- */
+.top-user{
+  font-size:11.8px;color:var(--muted);max-width:120px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  padding:0 2px;
+}
+/* 用户管理弹窗表格：去掉参数表的横向最小宽度限制 */
+.user-admin .param-table{min-width:0}
+.user-admin .param-table td{padding:6px 8px}
+.user-admin .param-table thead th{font-size:11px}

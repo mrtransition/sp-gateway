@@ -62,7 +62,8 @@
     db: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
     code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>',
-    save: '<path d="M5 5h11l3 3v11H5z"/><path d="M9 5v5h6V5M9 19v-5h6v5"/>'
+    save: '<path d="M5 5h11l3 3v11H5z"/><path d="M9 5v5h6V5M9 19v-5h6v5"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>'
   };
 
   function debounce(fn, ms) {
@@ -98,12 +99,31 @@
   // ------------------------------------------------------------------
 
   function request(path, options) {
+    return requestRaw(API + path, options);
+  }
+
+  /**
+   * 按完整路径发请求。
+   *
+   * 配置类接口共用前缀 /api/admin/config，所以上面封装了 request()；
+   * 但认证（/api/admin/auth/**）和用户管理（/api/admin/users/**）不在该前缀下，
+   * 必须用这个函数按绝对路径调用，否则会拼成 /api/admin/config/users 而 404。
+   */
+  function requestRaw(fullPath, options) {
     var opts = options || {};
-    return fetch(API + path, {
+    return fetch(fullPath, {
       method: opts.method || 'GET',
+      // 会话在 HttpOnly Cookie 里，必须带同源凭证
+      credentials: 'same-origin',
       headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined
     }).then(function (res) {
+      // 会话过期：跳登录页，并把当前地址带回去便于回跳
+      if (res.status === 401) {
+        var back = encodeURIComponent(window.location.pathname + window.location.search);
+        window.location.replace('/admin/login.html?next=' + back);
+        throw new Error('未登录或会话已过期');
+      }
       return res.text().then(function (txt) {
         var payload = null;
         try { payload = txt ? JSON.parse(txt) : null; } catch (e) { /* 非 JSON */ }
@@ -119,6 +139,12 @@
         return payload.data;
       });
     });
+  }
+
+  /** 管理端（非配置）接口前缀。 */
+  var ADMIN_API = '/api/admin';
+  function adminRequest(path, options) {
+    return requestRaw(ADMIN_API + path, options);
   }
 
   // ------------------------------------------------------------------
@@ -235,14 +261,111 @@
     directions: ['IN', 'OUT', 'INOUT']
   };
 
+  /**
+   * 三种模式的内嵌说明。
+   * 目的：配置页即可看懂选择依据，不必翻文档。
+   * 每项：一句话结论 + 行为 + 适用/不适用 + 常见坑。
+   */
+  var MODE_DOC = {
+    METADATA: {
+      brief: '由 JDBC 驱动自动发现参数签名，不用逐条声明',
+      behavior: '首次调用读取 Oracle 数据字典（ALL_ARGUMENTS）拿到参数名、方向、类型；' +
+        'SP_PARAM_DEF 可留空，也可只写 OUT CURSOR 用于绑定结果集。',
+      good: '过程签名稳定、非重载、想快速接入',
+      bad: '存在重载（OVERLOAD）、或需要严格控制绑定顺序',
+      pitfall: '重载过程会让驱动无法定位签名；参数读错时才需要改配置。'
+    },
+    DECLARED: {
+      brief: '完全按 SP_PARAM_DEF 显式声明，关闭元数据访问',
+      behavior: '网关只用配置表里的参数（名/方向/类型/顺序）生成调用串，' +
+        '运行时不再查 ALL_ARGUMENTS。',
+      good: '重载过程、需要精确控制绑定顺序、库权限受限无法查字典',
+      bad: '参数没配全（会导致调用签名与过程不一致）',
+      pitfall: '必须列全所有参数并按位置排好；漏一个就报"参数未绑定"。'
+    },
+    CURSOR: {
+      brief: '主要返回游标结果集（最常用）',
+      behavior: '把 OUT 的 SYS_REFCURSOR 转成 JSON 数组返回。' +
+        '非游标的 OUT 参数（如 O_ERR_CODE）也会一并返回，不会被丢弃。',
+      good: '查询类过程，用游标返回多行结果',
+      bad: '过程只返回标量，或没有 OUT CURSOR 参数',
+      pitfall: '必须至少配一个 OUT CURSOR 参数，否则保存会被拦截。'
+    },
+    OUT_PARAMS: {
+      brief: '返回 OUT 标量参数（不处理游标）',
+      behavior: '把过程回填的 OUT / INOUT 参数按名称返回，游标不会被展开。',
+      good: '只返回状态码、总数、单值等标量',
+      bad: '需要返回多行数据',
+      pitfall: '若过程同时有游标，用 CURSOR 模式；否则调用方拿不到行数据。'
+    },
+    NONE: {
+      brief: '不返回任何数据，只执行',
+      behavior: '响应 data 为空对象，适合写入/更新类过程。',
+      good: '纯写入、批处理、无返回值的同步类过程',
+      bad: '需要知道过程内部是否成功（该模式看不到 OUT 参数）',
+      pitfall: '过程用 O_ERR_CODE 报错时，NONE 模式无法把错误带回；需要错误可见请改用 OUT_PARAMS 或 CURSOR。'
+    },
+    'NONE-tx': {
+      brief: '不包 Spring 事务（默认）',
+      behavior: '网关只负责调用，提交/回滚由存储过程自己控制（过程内 COMMIT/ROLLBACK）。',
+      good: '过程内部已自行管理事务（绝大多数存量过程）',
+      bad: '需要"多次调用整体成功或整体回滚"',
+      pitfall: '若过程里没有 COMMIT，连接归还时可能回滚，导致"调了但没生效"。'
+    },
+    SPRING: {
+      brief: '由 Spring 统一管理事务',
+      behavior: '网关在调用外层开启事务，异常时整体回滚；过程内不要自己 COMMIT。',
+      good: '需要网关侧保证原子性的场景',
+      bad: '过程内部已写 COMMIT/ROLLBACK（会与 Spring 事务冲突）',
+      pitfall: '过程里若自行提交，Spring 无法回滚已提交部分，务必确认过程不写 COMMIT。'
+    }
+  };
+
+  /** 渲染一组模式按钮 + 内嵌说明卡 */
+  function modeSelector(options, current, onChange, docPrefix) {
+    var descHost = el('div', { class: 'mode-doc' });
+
+    function paintDoc(value) {
+      var key = (docPrefix === 'tx' && value === 'NONE') ? 'NONE-tx' : value;
+      var d = MODE_DOC[key];
+      descHost.innerHTML = '';
+      if (!d) return;
+      descHost.appendChild(el('div', { class: 'mode-doc-head' }, [
+        el('span', { class: 'mode-doc-title', text: value }),
+        el('span', { class: 'mode-doc-brief', text: d.brief })
+      ]));
+      descHost.appendChild(el('div', { class: 'mode-doc-row' }, [
+        el('b', { text: '做什么：' }), el('span', { text: d.behavior })
+      ]));
+      descHost.appendChild(el('div', { class: 'mode-doc-row' }, [
+        el('b', { text: '适合：' }), el('span', { text: d.good })
+      ]));
+      descHost.appendChild(el('div', { class: 'mode-doc-row' }, [
+        el('b', { text: '不适合：' }), el('span', { text: d.bad })
+      ]));
+      descHost.appendChild(el('div', { class: 'mode-doc-row mode-doc-warn' }, [
+        el('b', { text: '注意：' }), el('span', { text: d.pitfall })
+      ]));
+    }
+
+    var group = segmented(options, current, function (v) {
+      paintDoc(v);
+      onChange(v);
+    });
+    paintDoc(current);
+    return el('div', {}, [group, descHost]);
+  }
+
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
   function normalizeParams(params) {
     return (params || []).map(function (p, i) {
       return {
         paramName: p.paramName || '',
+        apiName: p.apiName || '',
         paramDirection: (p.paramDirection || 'IN').toUpperCase(),
         sqlType: p.sqlType || '',
+        apiType: p.apiType || '',
         position: p.position === null || p.position === undefined ? i + 1 : p.position,
         required: p.required === undefined || p.required === null
           ? (p.paramDirection || 'IN').toUpperCase() !== 'OUT'
@@ -254,7 +377,8 @@
 
   // 刚添加、还没填任何内容的空行：既不算错误，也不参与保存
   function isBlankRow(p) {
-    return !p._touched && !(p.paramName || '').trim() && !(p.sqlType || '').trim();
+    return !p._touched && !(p.paramName || '').trim() && !(p.sqlType || '').trim()
+      && !(p.apiName || '').trim() && !(p.apiType || '').trim();
   }
 
   function normalizeMethod(m, isNew) {
@@ -343,6 +467,7 @@
     if ((m.remark || '').length > 500) errs.push({ field: 'remark', msg: '备注长度不能超过 500' });
 
     var seen = {};
+    var seenApi = {};
     var hasCursorOut = false;
     m.params.forEach(function (p, i) {
       if (isBlankRow(p)) return;   // 未填写的空行不参与校验
@@ -363,6 +488,26 @@
         errs.push({ field: 'p' + i + '.type', msg: label + '：SQL 类型不能为空' });
       } else if (p.sqlType.trim().length > 50) {
         errs.push({ field: 'p' + i + '.type', msg: label + '：SQL 类型长度不能超过 50' });
+      }
+
+      // 对外参数名：可留空（等价于过程名）
+      var apiName = (p.apiName || '').trim();
+      if (apiName.length > 100) {
+        errs.push({ field: 'p' + i + '.apiName', msg: label + '：对外参数名长度不能超过 100' });
+      } else if (apiName) {
+        var apiKey = apiName.toUpperCase();
+        if (seenApi[apiKey]) {
+          errs.push({ field: 'p' + i + '.apiName', msg: label + '：对外参数名重复（' + apiName + '）' });
+        }
+        seenApi[apiKey] = true;
+      }
+
+      // 对外类型：可留空（等价于过程类型），但不能是游标
+      var apiType = (p.apiType || '').trim();
+      if (apiType.length > 50) {
+        errs.push({ field: 'p' + i + '.apiType', msg: label + '：对外类型长度不能超过 50' });
+      } else if (upper(apiType) === 'CURSOR' || upper(apiType) === 'SYS_REFCURSOR') {
+        errs.push({ field: 'p' + i + '.apiType', msg: label + '：对外类型不能是 CURSOR（无法序列化为 JSON）' });
       }
       var isCursor = upper(p.sqlType) === 'CURSOR' || upper(p.sqlType) === 'SYS_REFCURSOR';
       if (isCursor && p.paramDirection !== 'OUT') {
@@ -852,19 +997,19 @@
             error: fieldError(check.errs, 'packageName')
           }), { optional: true, hint: '独立过程留空' })
         ]),
-        el('div', { class: 'grid-3', style: 'margin-top:11px' }, [
-          fieldWrap('绑定模式', segmented(CONST.bindModes, m.bindMode, function (v) {
+        el('div', { class: 'mode-panel', style: 'margin-top:11px' }, [
+          fieldWrap('绑定模式', modeSelector(CONST.bindModes, m.bindMode, function (v) {
             state.current.bindMode = v;
             revalidateAndPatch();
-          }), { hint: 'DECLARED 需列全参数，重载场景必须用' }),
-          fieldWrap('结果模式', segmented(CONST.resultModes, m.resultMode, function (v) {
+          }, 'bind'), { hint: '决定参数从哪里来：驱动自动发现，还是完全按配置表声明' }),
+          fieldWrap('结果模式', modeSelector(CONST.resultModes, m.resultMode, function (v) {
             state.current.resultMode = v;
             revalidateAndPatch();
-          }), { hint: 'CURSOR 需有 OUT CURSOR 参数' }),
-          fieldWrap('事务模式', segmented(CONST.txModes, m.transactionMode, function (v) {
+          }, 'result'), { hint: '决定响应里返回什么：游标结果集、OUT 标量，还是什么都不返回' }),
+          fieldWrap('事务模式', modeSelector(CONST.txModes, m.transactionMode, function (v) {
             state.current.transactionMode = v;
             revalidateAndPatch();
-          }), { hint: 'NONE 由过程自行提交' })
+          }, 'tx'), { hint: '决定提交/回滚由过程负责，还是由网关（Spring）负责' })
         ]),
         el('div', { style: 'margin-top:11px' }, [
           fieldWrap('备注', (function () {
@@ -923,9 +1068,11 @@
       el('thead', {}, [
         el('tr', {}, [
           el('th', { class: 'c-idx', text: '序' }),
-          el('th', { text: '参数名' }),
+          el('th', { text: '过程参数名' }),
+          el('th', { text: '对外参数名' }),
           el('th', { class: 'c-dir', text: '方向' }),
-          el('th', { text: 'SQL 类型' }),
+          el('th', { text: '过程类型' }),
+          el('th', { text: '对外类型' }),
           el('th', { class: 'c-pos', text: '位置' }),
           el('th', { class: 'c-req', text: '必填' }),
           el('th', { class: 'c-act' })
@@ -933,7 +1080,7 @@
       ]),
       el('tbody', {}, rows.length ? rows : [
         el('tr', {}, [
-          el('td', { colspan: 7 }, [
+          el('td', { colspan: 9 }, [
             el('div', { class: 'param-empty' }, [
               el('b', { text: '还没有参数定义' }),
               el('span', { text: m.bindMode === 'DECLARED' ? 'DECLARED 模式必须列全过程的全部参数。' : 'METADATA 模式下可留空，由驱动自动发现；填写则用于覆盖或校验。' })
@@ -968,19 +1115,35 @@
 
   function renderParamRow(p, i, check) {
     var nameErr = fieldError(check.errs, 'p' + i + '.name');
+    var apiNameErr = fieldError(check.errs, 'p' + i + '.apiName');
     var typeErr = fieldError(check.errs, 'p' + i + '.type');
+    var apiTypeErr = fieldError(check.errs, 'p' + i + '.apiType');
     var posErr = fieldError(check.errs, 'p' + i + '.pos');
     var dirErr = fieldError(check.errs, 'p' + i + '.dir');
 
     var nameCell = el('input', {
       type: 'text', value: p.paramName || '', placeholder: 'P_ORDER_ID',
-      maxlength: 100, 'aria-label': '参数名',
+      maxlength: 100, 'aria-label': '过程参数名',
+      title: '存储过程的真实参数名，JDBC 绑定用，不在 API 上暴露',
       class: nameErr ? 'invalid' : ''
     });
     nameCell.addEventListener('input', function () {
       state.current.params[i].paramName = nameCell.value;
       state.current.params[i]._touched = true;
       onParamEdited(i, 'name', nameCell);
+    });
+
+    // 对外参数名：留空表示与过程参数名相同
+    var apiNameCell = el('input', {
+      type: 'text', value: p.apiName || '', placeholder: '与过程名相同',
+      maxlength: 100, 'aria-label': '对外参数名',
+      title: 'HTTP 请求/响应使用的字段名；留空表示与过程参数名相同',
+      class: apiNameErr ? 'invalid' : ''
+    });
+    apiNameCell.addEventListener('input', function () {
+      state.current.params[i].apiName = apiNameCell.value;
+      state.current.params[i]._touched = true;
+      onParamEdited(i, 'apiName', apiNameCell);
     });
 
     var dirSelect = el('select', { 'aria-label': '参数方向' });
@@ -1005,7 +1168,8 @@
 
     var typeInput = el('input', {
       type: 'text', value: p.sqlType || '', placeholder: 'NUMBER',
-      maxlength: 50, 'aria-label': 'SQL 类型', list: 'sql-types',
+      maxlength: 50, 'aria-label': '过程类型', list: 'sql-types',
+      title: '存储过程参数类型，JDBC 声明用',
       class: typeErr ? 'invalid' : ''
     });
     typeInput.addEventListener('input', function () {
@@ -1020,6 +1184,19 @@
         state.current.params[i].required = false;
         redrawParamsPreserving(i, 'type');
       }
+    });
+
+    // 对外类型：留空表示与过程类型相同，仅用于请求值转换
+    var apiTypeInput = el('input', {
+      type: 'text', value: p.apiType || '', placeholder: '同过程类型',
+      maxlength: 50, 'aria-label': '对外类型', list: 'sql-types',
+      title: '对外声明的类型，仅用于请求值转换；留空表示与过程类型相同',
+      class: apiTypeErr ? 'invalid' : ''
+    });
+    apiTypeInput.addEventListener('input', function () {
+      state.current.params[i].apiType = apiTypeInput.value;
+      state.current.params[i]._touched = true;
+      onParamEdited(i, 'apiType', apiTypeInput);
     });
 
     var posInput = el('input', {
@@ -1064,6 +1241,7 @@
         ])
       ]),
       el('td', {}, [nameCell]),
+      el('td', {}, [apiNameCell]),
       el('td', { class: 'c-dir' }, [
         (function () {
           var wrap = el('div', { class: 'select-cell', style: 'position:relative' }, [dirSelect]);
@@ -1071,6 +1249,7 @@
         })()
       ]),
       el('td', {}, [typeInput]),
+      el('td', {}, [apiTypeInput]),
       el('td', { class: 'c-pos' }, [posInput]),
       el('td', { class: 'c-req' }, [reqCb]),
       el('td', { class: 'c-act' }, [
@@ -1102,7 +1281,11 @@
   function onParamEdited(i, kind, input) {
     state.touched = true;
     var check = validate(state.current);
-    var field = kind === 'name' ? 'p' + i + '.name' : kind === 'type' ? 'p' + i + '.type' : 'p' + i + '.pos';
+    var fieldMap = {
+      name: '.name', apiName: '.apiName', type: '.type',
+      apiType: '.apiType', pos: '.pos'
+    };
+    var field = 'p' + i + (fieldMap[kind] || '.pos');
     var msg = fieldError(check.errs, field);
     input.classList.toggle('invalid', !!msg);
     input.title = msg || '';
@@ -1145,9 +1328,19 @@
     var fresh = renderParamRow(m.params[focusIndex], focusIndex, check);
     row.replaceWith(fresh);
     // 把焦点放到刚才操作的控件上
-    var target = kind === 'dir' ? fresh.querySelector('select')
-      : kind === 'type' ? fresh.querySelectorAll('input[type="text"]')[1]
-      : fresh.querySelector('input[type="text"]');
+    // 用 aria-label 精确定位，避免参数表增列后索引错位
+    var target;
+    if (kind === 'dir') {
+      target = fresh.querySelector('select');
+    } else if (kind === 'type') {
+      target = fresh.querySelector('input[aria-label="过程类型"]');
+    } else if (kind === 'apiType') {
+      target = fresh.querySelector('input[aria-label="对外类型"]');
+    } else if (kind === 'apiName') {
+      target = fresh.querySelector('input[aria-label="对外参数名"]');
+    } else {
+      target = fresh.querySelector('input[aria-label="过程参数名"]');
+    }
     if (target) target.focus();
     syncDerived(check);
   }
@@ -1156,8 +1349,10 @@
     var params = state.current.params;
     params.push({
       paramName: '',
+      apiName: '',
       paramDirection: 'IN',
       sqlType: '',
+      apiType: '',
       position: null,
       required: true,
       _touched: false
@@ -1229,7 +1424,8 @@
         ]),
         el('div', { class: 'md-hint' }, [
           '读取 ALL_ARGUMENTS 生成草稿，会把 SYS_REFCURSOR 识别为 ', el('code', { text: 'CURSOR' }),
-          '、IN/OUT 转成 INOUT。导入后会整体替换当前参数表，可用撤销回退。'
+          '、IN/OUT 转成 INOUT。导入时会同时把上面的 Owner / 包名 / 过程名写入表单，',
+          '同名参数保留你已填的对外名与对外类型，可撤销。'
         ])
       ])
     ]);
@@ -1260,14 +1456,16 @@
         if (dir === 'IN/OUT') dir = 'INOUT';
         return {
           paramName: d.paramName,
+          apiName: '',
           paramDirection: dir,
           sqlType: (d.sqlType || 'VARCHAR2').toUpperCase(),
+          apiType: '',
           position: d.position ? Number(d.position) : null,
           required: dir === 'IN'
         };
       }).filter(function (d) { return d.paramName && d.paramName.indexOf('$') !== 0; });
 
-      applyDraft(mapped, hasOverload);
+      applyDraft(mapped, hasOverload, { owner: o, packageName: p, procedureName: pr });
     }).catch(function (e) {
       toast('err', '读取失败：' + e.message);
     }).then(function () {
@@ -1276,28 +1474,92 @@
     });
   }
 
-  function applyDraft(mapped, hasOverload) {
+  function applyDraft(mapped, hasOverload, identity) {
     var before = clone(state.current);
+    var ident = identity || {};
+
+    // 与参数表既有行对齐：同名参数保留用户已填的 API 名/对外类型等，
+    // 其余字段以数据库为准。这样"读取参数"不会覆盖手工补充的映射配置。
+    var existing = (state.current.params || []).filter(function (p) { return !isBlankRow(p); });
+    var byName = {};
+    existing.forEach(function (p) {
+      var k = (p.paramName || '').trim().toUpperCase();
+      if (k) byName[k] = p;
+    });
+
+    var merged = mapped.map(function (d) {
+      var k = (d.paramName || '').trim().toUpperCase();
+      var prev = byName[k];
+      if (!prev) return d;
+      return {
+        paramName: d.paramName,
+        // 用户已在页面上填过的对外字段优先保留
+        apiName: (prev.apiName || '').trim() || d.apiName,
+        paramDirection: d.paramDirection,
+        sqlType: d.sqlType,
+        apiType: (prev.apiType || '').trim() || d.apiType,
+        position: d.position === null || d.position === undefined ? prev.position : d.position,
+        required: d.required,
+        _touched: true
+      };
+    });
+
+    // 数据库里没有、但页面上已存在的自定义行：默认保留在末尾，避免误删用户数据
+    var mappedKeys = {};
+    merged.forEach(function (d) { mappedKeys[(d.paramName || '').toUpperCase()] = true; });
+    var extraRows = existing.filter(function (p) {
+      return !mappedKeys[(p.paramName || '').trim().toUpperCase()];
+    });
+
+    var toApply = merged.concat(extraRows.map(function (p) {
+      return {
+        paramName: p.paramName, apiName: p.apiName || '', paramDirection: p.paramDirection,
+        sqlType: p.sqlType, apiType: p.apiType || '',
+        position: p.position, required: p.required, _touched: true
+      };
+    }));
+
+    var detail = [];
+    if (ident.owner) detail.push('Owner = ' + ident.owner);
+    if (ident.packageName) detail.push('包名 = ' + ident.packageName);
+    if (ident.procedureName) detail.push('过程名 = ' + ident.procedureName);
+    if (extraRows.length) {
+      detail.push('另有 ' + extraRows.length + ' 行数据库中没有，已保留在末尾（' +
+        extraRows.map(function (p) { return p.paramName; }).join(', ') + '）');
+    }
+
     var extra = [];
     if (hasOverload) {
       extra.push(el('div', { class: 'md-hint', style: 'margin-top:8px;color:var(--warn)' },
         '检测到 OVERLOAD：同一个包内存在重载过程，绑定模式必须为 DECLARED，否则驱动无法定位正确的签名。'));
     }
+
     confirmAction({
-      title: '导入 ' + mapped.length + ' 个参数',
+      title: '导入 ' + merged.length + ' 个参数',
       body: el('div', {}, [
-        el('div', { text: '参数表将被整体替换为从数据库读取的定义，当前未保存的修改会丢失。' }),
+        el('div', { text: '将用数据库定义刷新参数表：同名参数保留你已填的对外名/对外类型，' +
+          'Owner/包名/过程名会一并写入表单。' }),
+        detail.length ? el('div', { class: 'md-hint', style: 'margin-top:7px' },
+          detail.map(function (t) { return el('div', { text: '· ' + t }); })) : null,
         el('div', { style: 'margin-top:9px;font-family:var(--mono);font-size:11.5px;line-height:1.8;color:var(--text)' },
-          mapped.map(function (d) {
-            return el('div', { text: d.paramName + '  ' + d.paramDirection + ' ' + d.sqlType + (d.position ? '  #' + d.position : '') });
+          merged.map(function (d) {
+            var prev = byName[(d.paramName || '').toUpperCase()];
+            var kept = prev && (prev.apiName || '').trim() ? '  (保留对外名 ' + prev.apiName + ')' : '';
+            return el('div', { text: d.paramName + '  ' + d.paramDirection + ' ' + d.sqlType +
+              (d.position ? '  #' + d.position : '') + kept });
           }))
-      ].concat(extra))
+      ].concat(extra).filter(Boolean))
     }).then(function (ok) {
       if (!ok) return;
-      state.current.params = mapped;
+      state.current.params = toApply;
+      // 需求：读取参数时同步写入 Owner / 包名 / 过程名
+      if (ident.owner) state.current.schemaName = ident.owner;
+      if (ident.packageName !== undefined) state.current.packageName = ident.packageName;
+      if (ident.procedureName) state.current.procedureName = ident.procedureName;
       if (hasOverload) state.current.bindMode = 'DECLARED';
       renderDetail();
-      toast('ok', '已导入 ' + mapped.length + ' 个参数');
+      toast('ok', '已导入 ' + merged.length + ' 个参数' +
+        (extraRows.length ? '，保留 ' + extraRows.length + ' 行' : ''));
       // 允许撤销
       setTimeout(function () { offerUndo(before); }, 0);
     });
@@ -1320,6 +1582,10 @@
             if (!prev) return;
             state.current.params = prev.params;
             state.current.bindMode = prev.bindMode;
+            // 导入时一并写入了 Owner/包名/过程名，撤销必须一并回滚
+            state.current.schemaName = prev.schemaName;
+            state.current.packageName = prev.packageName;
+            state.current.procedureName = prev.procedureName;
             renderDetail();
             node.remove();
             toast('info', '已撤销');
@@ -1334,6 +1600,197 @@
       setTimeout(function () { node.remove(); }, 220);
     }, 9000);
   }
+
+  // ------------------------------------------------------------------
+  // 用户管理
+  // ------------------------------------------------------------------
+
+  function openUserAdmin() {
+    var host = el('div', { class: 'user-admin' });
+    var card = el('div', { class: 'preview-card', style: 'width:min(760px,100%)' }, [
+      el('div', { class: 'preview-head' }, [
+        el('div', { class: 'preview-title', text: '配置台用户' }),
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-icon btn-ghost', style: 'margin-left:auto',
+          'aria-label': '关闭', title: '关闭', onclick: closeModal
+        }, [icon(ICON.close, 14)])
+      ]),
+      el('div', { class: 'panel-body' }, [host]),
+      el('div', { class: 'preview-foot' }, [
+        el('span', { class: 'hint', text: '密码只保存不可逆哈希（PBKDF2），无法找回，只能重置' }),
+        el('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: closeModal }, ['关闭'])
+      ])
+    ]);
+    openModal(card);
+    loadUserTable(host);
+  }
+
+  function loadUserTable(host) {
+    host.innerHTML = '';
+    host.appendChild(el('div', { class: 'md-hint', text: '加载中…' }));
+    adminRequest('/users').then(function (rows) {
+      host.innerHTML = '';
+      var bar = el('div', { style: 'display:flex;justify-content:flex-end;margin-bottom:9px' }, [
+        el('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: function () { createUser(host); } },
+          [icon(ICON.plus, 13), '新建用户'])
+      ]);
+      host.appendChild(bar);
+
+      var tbody = el('tbody', {}, (rows || []).map(function (u) {
+        var enabled = String(u.ENABLED || 'N').toUpperCase() === 'Y';
+        return el('tr', {}, [
+          el('td', {}, [
+            el('div', { class: 'mono', style: 'font-size:12px', text: u.USERNAME }),
+            u.DISPLAY_NAME ? el('div', { style: 'font-size:11px;color:var(--faint)', text: u.DISPLAY_NAME }) : null
+          ]),
+          el('td', {}, [badge(enabled ? '启用' : '停用', enabled ? 'ok' : 'warn')]),
+          el('td', { class: 'mono', style: 'font-size:11px;color:var(--muted)' }, [u.LAST_LOGIN_AT || '—']),
+          el('td', { class: 'mono', style: 'font-size:11px;color:var(--muted)' }, [
+            u.LOCKED_UNTIL ? ('锁定至 ' + u.LOCKED_UNTIL) : (Number(u.FAIL_COUNT) > 0 ? ('失败 ' + u.FAIL_COUNT + ' 次') : '—')
+          ]),
+          el('td', { style: 'text-align:right;white-space:nowrap' }, [
+            el('button', {
+              type: 'button', class: 'btn btn-sm btn-ghost', text: '改密',
+              onclick: function () { resetUserPassword(host, u.USERNAME); }
+            }),
+            el('button', {
+              type: 'button', class: 'btn btn-sm btn-ghost', text: enabled ? '停用' : '启用',
+              onclick: function () { toggleUser(host, u.USERNAME, !enabled); }
+            }),
+            el('button', {
+              type: 'button', class: 'btn btn-sm btn-ghost', style: 'color:var(--danger)', text: '删除',
+              onclick: function () { deleteUser(host, u.USERNAME); }
+            })
+          ])
+        ]);
+      }));
+
+      host.appendChild(el('table', { class: 'param-table', style: 'min-width:0' }, [
+        el('thead', {}, [el('tr', {}, [
+          el('th', { text: '用户' }),
+          el('th', { style: 'width:70px', text: '状态' }),
+          el('th', { style: 'width:130px', text: '最近登录' }),
+          el('th', { style: 'width:130px', text: '登录失败' }),
+          el('th', { style: 'width:190px', text: '' })
+        ])]),
+        tbody
+      ]));
+    }).catch(function (e) {
+      host.innerHTML = '';
+      host.appendChild(el('div', { class: 'md-hint', style: 'color:var(--danger)' },
+        ['加载用户失败：' + e.message]));
+    });
+  }
+
+  function badge(text, kind) {
+    return el('span', { class: 'badge' + (kind === 'ok' ? ' badge-ok' : kind === 'warn' ? ' badge-warn' : ''), text: text });
+  }
+
+  function createUser(host) {
+    var nameInput = el('input', { class: 'input mono', type: 'text', placeholder: 'app_admin', maxlength: 64 });
+    var dispInput = el('input', { class: 'input', type: 'text', placeholder: '显示名（可选）', maxlength: 64 });
+    var pwdInput = el('input', { class: 'input mono', type: 'password', placeholder: '至少 6 位', maxlength: 128 });
+    var errLine = el('div', { class: 'field-err' });
+
+    var card = el('div', { class: 'preview-card', style: 'width:min(440px,100%)' }, [
+      el('div', { class: 'preview-head' }, [el('div', { class: 'preview-title', text: '新建用户' })]),
+      el('div', { class: 'panel-body' }, [
+        el('div', { class: 'field' }, [el('div', { class: 'field-label', text: '用户名' }), nameInput]),
+        el('div', { class: 'field', style: 'margin-top:9px' }, [el('div', { class: 'field-label', text: '显示名' }), dispInput]),
+        el('div', { class: 'field', style: 'margin-top:9px' }, [
+          el('div', { class: 'field-label', text: '初始密码' }), pwdInput,
+          el('div', { class: 'field-hint', text: '只允许字母、数字、下划线、点、连字符；长度 ≥ 6' }),
+          errLine
+        ])
+      ]),
+      el('div', { class: 'preview-foot' }, [
+        el('span', { class: 'hint' }),
+        el('button', { type: 'button', class: 'btn btn-sm', text: '取消', onclick: closeModal }),
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-primary', text: '创建',
+          onclick: function () {
+            var body = {
+              username: (nameInput.value || '').trim(),
+              displayName: (dispInput.value || '').trim() || null,
+              password: pwdInput.value || ''
+            };
+            if (!/^[A-Za-z0-9_.-]+$/.test(body.username)) {
+              errLine.textContent = '用户名只能包含字母、数字、下划线、点、连字符';
+              errLine.classList.add('show');
+              return;
+            }
+            if (body.password.length < 6) {
+              errLine.textContent = '密码长度至少 6 位';
+              errLine.classList.add('show');
+              return;
+            }
+            adminRequest('/users', { method: 'POST', body: body }).then(function () {
+              closeModal();
+              toast('ok', '用户 ' + body.username.toUpperCase() + ' 已创建');
+              loadUserTable(host);
+            }).catch(function (e) {
+              errLine.textContent = e.message;
+              errLine.classList.add('show');
+            });
+          }
+        })
+      ])
+    ]);
+    openModal(card);
+    setTimeout(function () { nameInput.focus(); }, 30);
+  }
+
+  function resetUserPassword(host, username) {
+    askText({
+      title: '重置 ' + username + ' 的密码',
+      label: '新密码',
+      placeholder: '至少 6 位',
+      confirmText: '重置',
+      hint: '重置后该用户现有登录会话会立即失效',
+      validate: function (v) { return v.length < 6 ? '密码长度至少 6 位' : null; }
+    }).then(function (pwd) {
+      if (pwd == null) return;
+      adminRequest('/users/' + encodeURIComponent(username) + '/password', {
+        method: 'POST', body: { password: pwd }
+      }).then(function () {
+        toast('ok', '密码已重置');
+        loadUserTable(host);
+      }).catch(function (e) { toast('err', e.message); });
+    });
+  }
+
+  function toggleUser(host, username, enabled) {
+    confirmAction({
+      title: (enabled ? '启用 ' : '停用 ') + username + '？',
+      body: enabled ? '启用后该账号可重新登录配置台。' : '停用后该账号无法登录，现有会话会立即失效。',
+      confirmText: enabled ? '启用' : '停用',
+      danger: !enabled
+    }).then(function (ok) {
+      if (!ok) return;
+      adminRequest('/users/' + encodeURIComponent(username) + '/enabled', {
+        method: 'POST', body: { enabled: enabled }
+      }).then(function () {
+        toast('ok', enabled ? '已启用' : '已停用');
+        loadUserTable(host);
+      }).catch(function (e) { toast('err', e.message); });
+    });
+  }
+
+  function deleteUser(host, username) {
+    confirmAction({
+      title: '删除用户 ' + username + '？',
+      body: '删除后不可恢复。系统禁止删除最后一个启用状态的账号。',
+      confirmText: '删除', danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      adminRequest('/users/' + encodeURIComponent(username), { method: 'DELETE' })
+        .then(function () {
+          toast('ok', '用户已删除');
+          loadUserTable(host);
+        }).catch(function (e) { toast('err', e.message); });
+    });
+  }
+
   // ------------------------------------------------------------------
   // 校验问题列表 / 保存条
   // ------------------------------------------------------------------
@@ -1452,8 +1909,11 @@
       params: m.params.filter(function (p) { return !isBlankRow(p); }).map(function (p) {
         return {
           paramName: (p.paramName || '').trim(),
+          // 留空即不配置，交由服务端按"与过程名相同"处理
+          apiName: (p.apiName || '').trim() || null,
           paramDirection: p.paramDirection,
           sqlType: (p.sqlType || '').trim(),
+          apiType: (p.apiType || '').trim() || null,
           position: p.position === null || p.position === undefined || p.position === '' ? null : Number(p.position),
           required: !!p.required
         };
@@ -1910,6 +2370,28 @@
     $('#btn-new').addEventListener('click', startCreate);
     $('#btn-theme').addEventListener('click', toggleTheme);
     $('#btn-export').addEventListener('click', exportAll);
+    $('#btn-users').addEventListener('click', openUserAdmin);
+    $('#btn-logout').addEventListener('click', function () {
+      confirmAction({
+        title: '退出登录？',
+        body: '退出后需要重新输入用户名和密码才能进入配置台。',
+        confirmText: '退出'
+      }).then(function (ok) {
+        if (!ok) return;
+        fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'same-origin' })
+          .finally(function () { window.location.replace('/admin/login.html'); });
+      });
+    });
+    // 顶栏显示当前用户
+    fetch('/api/admin/auth/me', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) {
+        if (p && p.data) {
+          var node = $('#top-user');
+          if (node) node.textContent = p.data.displayName || p.data.username || '';
+        }
+      })
+      .catch(function () { /* 未登录时拦截器已处理 */ });
     $('#btn-refresh').addEventListener('click', function () {
       loadStats();
       loadList(true).then(function () { toast('info', '列表已刷新'); });

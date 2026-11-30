@@ -1,9 +1,13 @@
 package com.sp.gateway.api;
 
+import com.sp.gateway.config.SpGatewayProperties;
+import com.sp.gateway.exception.ClientAuthException;
 import com.sp.gateway.executor.ProcedureExecutor;
 import com.sp.gateway.plan.ConfigKey;
+import com.sp.gateway.security.ClientAuthorizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -12,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.servlet.http.HttpServletRequest;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.util.Collections;
@@ -37,18 +42,42 @@ public class SpExecuteController {
     public static final String CLIENT_HEADER = "X-Client-Code";
 
     private final ProcedureExecutor executor;
+    private final ClientAuthorizer authorizer;
+    private final SpGatewayProperties properties;
 
-    public SpExecuteController(ProcedureExecutor executor) {
+    /** 测试用构造：不启用调用方校验。 */
+    SpExecuteController(ProcedureExecutor executor) {
+        this(executor, null, null);
+    }
+
+    @Autowired
+    public SpExecuteController(ProcedureExecutor executor,
+                               ClientAuthorizer authorizer,
+                               SpGatewayProperties properties) {
         this.executor = executor;
+        this.authorizer = authorizer;
+        this.properties = properties;
     }
 
     @PostMapping(value = "/{methodName}", produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> execute(@PathVariable String methodName,
                                        @RequestBody(required = false) Map<String, Object> body,
-                                       @RequestHeader(value = CLIENT_HEADER, required = false) String clientCode) {
+                                       @RequestHeader(value = CLIENT_HEADER, required = false) String clientCode,
+                                       @RequestHeader(value = "X-Client-Secret", required = false) String clientSecretRaw,
+                                       HttpServletRequest httpRequest) {
         long start = System.currentTimeMillis();
         Map<String, Object> params = extractParams(body);
         String client = ConfigKey.normalizeClient(decodeClientCode(clientCode));
+
+        // P1-2：伪造 X-Client-Code 的请求必须在进入执行前被拒绝
+        if (authorizer != null) {
+            String secret = readClientSecret(httpRequest, clientSecretRaw);
+            ClientAuthorizer.Result auth = authorizer.authorize(client, secret, methodName);
+            if (!auth.isAllowed()) {
+                throw new ClientAuthException(client, methodName, auth.getReason());
+            }
+        }
+
         Map<String, Object> data = executor.execute(client, methodName, params);
         long cost = System.currentTimeMillis() - start;
 
@@ -68,6 +97,22 @@ public class SpExecuteController {
         resp.put("costMs", cost);
         resp.put("data", data);
         return resp;
+    }
+
+    /**
+     * 读取共享密钥请求头。头名称可由 sp-gateway.client-secret-header 配置，
+     * 因此不能只依赖 @RequestHeader 的固定名字，这里以配置为准再取一次。
+     */
+    private String readClientSecret(HttpServletRequest request, String fallback) {
+        if (properties == null) {
+            return fallback;
+        }
+        String header = properties.getClientSecretHeader();
+        if (header == null || header.trim().isEmpty()) {
+            return fallback;
+        }
+        String v = request == null ? null : request.getHeader(header.trim());
+        return v == null ? fallback : v;
     }
 
     /**

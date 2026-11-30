@@ -38,18 +38,34 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- P0-2：暴露 Prometheus 指标（/actuator/prometheus） -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
 
-        <!-- Oracle JDBC driver -->
+        <!-- P0-1：缓存有界化 -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
+        <!--
+          Oracle JDBC driver —— 兼容基线 Oracle 10g+。
+          ojdbc8 21.x 官方认证的最低服务端是 12.1，连接 10g/11g 不受支持；
+          11.2 驱动是覆盖 10g（10.2.0.5+）的最后一代，因此这里使用 ojdbc6 11.2.0.4。
+          该驱动要求 JDK 1.6+，与本项目 Java 8 基线兼容（同为本仓库唯一使用的 oracle.jdbc.OracleTypes 来源）。
+        -->
         <dependency>
             <groupId>com.oracle.database.jdbc</groupId>
-            <artifactId>ojdbc8</artifactId>
-            <version>21.9.0.0</version>
+            <artifactId>ojdbc6</artifactId>
+            <version>11.2.0.4</version>
         </dependency>
-        <!-- Oracle 多语言字符集支持（ZHS16GBK 等非 UTF-8 字符集必需） -->
+        <!-- Oracle 多语言字符集支持（ZHS16GBK 等非 UTF-8 字符集必需），随驱动降级到 11.2 -->
         <dependency>
             <groupId>com.oracle.database.nls</groupId>
             <artifactId>orai18n</artifactId>
-            <version>19.18.0.0</version>
+            <version>11.2.0.4</version>
         </dependency>
 
         <dependency>

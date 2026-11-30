@@ -8,7 +8,11 @@ import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Oracle 元数据服务：基于 ALL_ARGUMENTS 提供过程签名查询与配置校验草稿。
@@ -20,6 +24,9 @@ public class OracleMetadataService {
     private static final Logger log = LoggerFactory.getLogger(OracleMetadataService.class);
 
     private final JdbcTemplate jdbcTemplate;
+    /** 单飞：同一 (owner, package, procedure) 并发查询只打一次库（P1-3）。 */
+    private final Map<String, CompletableFuture<List<Map<String, Object>>>> inFlight =
+            new ConcurrentHashMap<>();
 
     public OracleMetadataService(@Qualifier("configJdbcTemplate") JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
@@ -48,9 +55,48 @@ public class OracleMetadataService {
     /**
      * 统一入口：包名为空时按独立过程查询（ALL_ARGUMENTS.PACKAGE_NAME IS NULL）。
      * 管理界面在「独立过程」场景下走这里，避免要求用户填一个并不存在的包名。
+     *
+     * P1-3：并发查询同一签名时只真正查库一次（单飞），
+     * 避免冷启动或多人同时打开配置界面时对 ALL_ARGUMENTS 形成查询风暴。
      */
     public List<Map<String, Object>> queryArgs(String owner, String packageName, String procedureName) {
-        if (packageName == null || packageName.trim().isEmpty()) {
+        final boolean noPackage = packageName == null || packageName.trim().isEmpty();
+        final String flightKey = (owner == null ? "" : owner.trim().toUpperCase(Locale.ROOT))
+                + '\u0000' + (noPackage ? "" : packageName.trim().toUpperCase(Locale.ROOT))
+                + '\u0000' + (procedureName == null ? "" : procedureName.trim().toUpperCase(Locale.ROOT));
+
+        CompletableFuture<List<Map<String, Object>>> future = new CompletableFuture<>();
+        CompletableFuture<List<Map<String, Object>>> existing = inFlight.putIfAbsent(flightKey, future);
+        if (existing != null) {
+            try {
+                return existing.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return doQueryArgs(owner, packageName, procedureName, noPackage);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException) {
+                    throw (RuntimeException) cause;
+                }
+                throw new IllegalStateException("Metadata query failed: " + flightKey, cause);
+            }
+        }
+
+        try {
+            List<Map<String, Object>> rows = doQueryArgs(owner, packageName, procedureName, noPackage);
+            future.complete(rows);
+            return rows;
+        } catch (RuntimeException e) {
+            future.completeExceptionally(e);
+            throw e;
+        } finally {
+            inFlight.remove(flightKey, future);
+        }
+    }
+
+    private List<Map<String, Object>> doQueryArgs(String owner, String packageName,
+                                                  String procedureName, boolean noPackage) {
+        if (noPackage) {
             return jdbcTemplate.queryForList(QUERY_ARGS_NO_PACKAGE, owner, procedureName);
         }
         return jdbcTemplate.queryForList(QUERY_ARGS, owner, packageName, procedureName);

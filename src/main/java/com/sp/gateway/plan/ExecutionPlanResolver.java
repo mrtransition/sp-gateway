@@ -48,7 +48,7 @@ public class ExecutionPlanResolver {
     // DECLARED 模式下 SimpleJdbcCall 按声明顺序生成 {call proc(?, ?, ...)}，
     // 因此必须按过程签名的位置排序；POSITION 为空时回退到 ID 顺序。
     private static final String SELECT_PARAMS =
-            "SELECT PARAM_NAME, PARAM_DIRECTION, SQL_TYPE, POSITION, REQUIRED " +
+            "SELECT PARAM_NAME, API_NAME, PARAM_DIRECTION, SQL_TYPE, API_TYPE, POSITION, REQUIRED " +
             "FROM SP_PARAM_DEF WHERE CLIENT_CODE = ? AND METHOD_NAME = ? " +
             "ORDER BY CASE WHEN POSITION IS NULL THEN 1 ELSE 0 END, POSITION, ID";
 
@@ -167,13 +167,15 @@ public class ExecutionPlanResolver {
                     new RowMapper<ParamDefinition>() {
                 @Override
                 public ParamDefinition mapRow(ResultSet rs, int rowNum) throws SQLException {
-                    String name = rs.getString("PARAM_NAME");
+                    String procName = rs.getString("PARAM_NAME");
+                    String apiName = rs.getString("API_NAME");
                     Direction dir = Direction.valueOf(rs.getString("PARAM_DIRECTION").toUpperCase());
                     String sqlType = rs.getString("SQL_TYPE");
+                    String apiType = rs.getString("API_TYPE");
                     int pos = rs.getInt("POSITION");
                     boolean required = "Y".equalsIgnoreCase(rs.getString("REQUIRED"));
                     Integer position = rs.wasNull() ? null : pos;
-                    return new ParamDefinition(name, dir, sqlType, position, required);
+                    return new ParamDefinition(procName, apiName, dir, sqlType, apiType, position, required);
                 }
             });
         } catch (org.springframework.jdbc.BadSqlGrammarException e) {

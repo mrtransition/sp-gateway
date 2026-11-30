@@ -24,8 +24,20 @@ public class ConfigSqlExporter {
             "CLIENT_CODE, METHOD_NAME, SCHEMA_NAME, PACKAGE_NAME, PROCEDURE_NAME, BIND_MODE, "
             + "RESULT_MODE, TRANSACTION_MODE, ENABLED, REMARK";
 
+    /**
+     * 参数插入列清单（不包含 ID）。
+     *
+     * <p>导出脚本可能在两种结构的库上执行：
+     * <ul>
+     *   <li>12c+ 存量库：ID 是 IDENTITY 列，自动生成；</li>
+     *   <li>10g 兼容库：ID 由 {@code TRG_SP_PARAM_DEF_ID} 触发器从序列取值。</li>
+     * </ul>
+     * 两种情况都不需要脚本显式提供 ID，因此这里统一省略该列，脚本可同时适用于两类库。
+     * 若目标库既无 IDENTITY 又无触发器，执行前请先创建触发器（见 schema-sp-config.sql）。
+     */
     private static final String PARAM_COLUMNS =
-            "(CLIENT_CODE, METHOD_NAME, PARAM_NAME, PARAM_DIRECTION, SQL_TYPE, POSITION, REQUIRED)";
+            "(CLIENT_CODE, METHOD_NAME, PARAM_NAME, API_NAME, PARAM_DIRECTION, "
+            + "SQL_TYPE, API_TYPE, POSITION, REQUIRED)";
 
     public String export(List<MethodConfigView> methods) {
         int paramTotal = 0;
@@ -45,6 +57,8 @@ public class ConfigSqlExporter {
         sb.append("-- 执行后请刷新网关缓存: POST /actuator/sp-refresh/*\n");
         sb.append("-- 脚本可重复执行（按 CLIENT_CODE + METHOD_NAME 做 MERGE，参数整体重建）\n");
         sb.append("-- CLIENT_CODE='*' 为公共默认配置\n");
+        sb.append("-- 参数 INSERT 不含 ID：12c+ 库由 IDENTITY 自动生成，"
+                + "10g 库由 TRG_SP_PARAM_DEF_ID 触发器从 SEQ_SP_PARAM_DEF 取值\n");
         sb.append("-- ============================================================\n\n");
         sb.append("SET DEFINE OFF;\n");
         // 含中文时 sqlplus 依赖 NLS_LANG：客户端字符集必须与数据库一致，
@@ -137,8 +151,10 @@ public class ConfigSqlExporter {
                   .append(quotedClient)
                   .append(", ").append(quotedName)
                   .append(", ").append(quote(p.getParamName()))
+                  .append(", ").append(quote(p.getApiName()))
                   .append(", ").append(quote(p.getParamDirection()))
                   .append(", ").append(quote(p.getSqlType()))
+                  .append(", ").append(quote(p.getApiType()))
                   .append(", ").append(p.getPosition() == null ? "NULL" : String.valueOf(p.getPosition()))
                   .append(", ").append(quote(p.isRequired() ? "Y" : "N"))
                   .append(");\n");

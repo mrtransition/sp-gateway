@@ -44,6 +44,9 @@ import java.util.Set;
 @Service
 public class MethodConfigService {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(MethodConfigService.class);
+
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 200;
 
@@ -66,6 +69,8 @@ public class MethodConfigService {
     }
 
     private final JdbcTemplate jdbcTemplate;
+    /** SP_PARAM_DEF.ID 的取值方式缓存：true=序列，false=IDENTITY 自增；null=未探测。 */
+    private volatile Boolean paramIdBySequence;
     private final OracleMetadataService metadataService;
     private final ProcedureExecutor executor;
 
@@ -115,17 +120,22 @@ public class MethodConfigService {
                 "SELECT COUNT(*) FROM SP_METHOD_CONFIG m" + where, Long.class, args.toArray());
         long totalCount = total == null ? 0L : total;
 
-        String sql = "SELECT m.CLIENT_CODE, m.METHOD_NAME, m.SCHEMA_NAME, m.PACKAGE_NAME, m.PROCEDURE_NAME, " +
-                "       m.BIND_MODE, m.RESULT_MODE, m.TRANSACTION_MODE, m.ENABLED, m.REMARK, " +
-                "       (SELECT COUNT(*) FROM SP_PARAM_DEF p " +
-                "         WHERE p.CLIENT_CODE = m.CLIENT_CODE AND p.METHOD_NAME = m.METHOD_NAME) AS PARAM_COUNT " +
-                "FROM SP_METHOD_CONFIG m" + where +
-                " ORDER BY m.METHOD_NAME, m.CLIENT_CODE" +
-                " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+        String sql = "SELECT * FROM ("
+                + "  SELECT t.*, ROWNUM AS SP_RN FROM ("
+                + "    SELECT m.CLIENT_CODE, m.METHOD_NAME, m.SCHEMA_NAME, m.PACKAGE_NAME, m.PROCEDURE_NAME, " +
+                "           m.BIND_MODE, m.RESULT_MODE, m.TRANSACTION_MODE, m.ENABLED, m.REMARK, " +
+                "           (SELECT COUNT(*) FROM SP_PARAM_DEF p " +
+                "             WHERE p.CLIENT_CODE = m.CLIENT_CODE AND p.METHOD_NAME = m.METHOD_NAME) AS PARAM_COUNT " +
+                "    FROM SP_METHOD_CONFIG m" + where +
+                "    ORDER BY m.METHOD_NAME, m.CLIENT_CODE"
+                + "  ) t WHERE ROWNUM <= ?"
+                + ") WHERE SP_RN > ?";
 
+        // Oracle 10g 兼容分页：先用 ROWNUM <= 上界截断，再过滤下界。
+        // 不能写成 "ROWNUM > ? AND ROWNUM <= ?"，那样第一层过滤后 ROWNUM 会重新从 1 开始，永远取不到数据。
         List<Object> pageArgs = new ArrayList<>(args);
-        pageArgs.add((safePage - 1) * safeSize);
-        pageArgs.add(safeSize);
+        pageArgs.add((long) safePage * safeSize);
+        pageArgs.add((long) (safePage - 1) * safeSize);
 
         List<MethodSummary> items = jdbcTemplate.query(sql, pageArgs.toArray(), new MethodSummaryMapper());
         return new PageResult<>(items, totalCount, safePage, safeSize);
@@ -184,17 +194,21 @@ public class MethodConfigService {
                 Long.class, args.toArray());
         long totalCount = total == null ? 0L : total;
 
-        String select = "SELECT e.SOURCE_CLIENT, e.METHOD_NAME, e.SCHEMA_NAME, e.PACKAGE_NAME, "
-                + "e.PROCEDURE_NAME, e.BIND_MODE, e.RESULT_MODE, e.TRANSACTION_MODE, e.ENABLED, e.REMARK, "
-                + "(SELECT COUNT(*) FROM SP_PARAM_DEF p "
-                + "  WHERE p.CLIENT_CODE = e.SOURCE_CLIENT AND p.METHOD_NAME = e.METHOD_NAME) AS PARAM_COUNT "
-                + "FROM EFF e" + where
-                + " ORDER BY e.METHOD_NAME"
-                + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+        String select = "SELECT * FROM ("
+                + "  SELECT t.*, ROWNUM AS SP_RN FROM ("
+                + "    SELECT e.SOURCE_CLIENT, e.METHOD_NAME, e.SCHEMA_NAME, e.PACKAGE_NAME, "
+                + "           e.PROCEDURE_NAME, e.BIND_MODE, e.RESULT_MODE, e.TRANSACTION_MODE, e.ENABLED, e.REMARK, "
+                + "           (SELECT COUNT(*) FROM SP_PARAM_DEF p "
+                + "             WHERE p.CLIENT_CODE = e.SOURCE_CLIENT AND p.METHOD_NAME = e.METHOD_NAME) AS PARAM_COUNT "
+                + "    FROM EFF e" + where
+                + "    ORDER BY e.METHOD_NAME"
+                + "  ) t WHERE ROWNUM <= ?"
+                + ") WHERE SP_RN > ?";
 
+        // Oracle 10g 兼容分页（CTE 在 10g 可用；OFFSET/FETCH 需要 12c）
         List<Object> pageArgs = new ArrayList<>(args);
-        pageArgs.add((safePage - 1) * safeSize);
-        pageArgs.add(safeSize);
+        pageArgs.add((long) safePage * safeSize);
+        pageArgs.add((long) (safePage - 1) * safeSize);
 
         List<MethodSummary> items = jdbcTemplate.query(
                 sql.toString() + select, pageArgs.toArray(), new EffectiveSummaryMapper());
@@ -365,7 +379,7 @@ public class MethodConfigService {
 
     private List<ParamDefView> loadParams(String clientCode, String methodName) {
         return jdbcTemplate.query(
-                "SELECT ID, PARAM_NAME, PARAM_DIRECTION, SQL_TYPE, POSITION, REQUIRED " +
+                "SELECT ID, PARAM_NAME, API_NAME, PARAM_DIRECTION, SQL_TYPE, API_TYPE, POSITION, REQUIRED " +
                 "FROM SP_PARAM_DEF WHERE CLIENT_CODE = ? AND METHOD_NAME = ? " +
                 "ORDER BY CASE WHEN POSITION IS NULL THEN 1 ELSE 0 END, POSITION, ID",
                 new Object[]{clientCode, methodName}, new ParamDefViewMapper());
@@ -508,8 +522,10 @@ public class MethodConfigService {
         for (ParamDefView p : src.getParams()) {
             ParamDefRequest pr = new ParamDefRequest();
             pr.setParamName(p.getParamName());
+            pr.setApiName(p.getApiName());
             pr.setParamDirection(p.getParamDirection());
             pr.setSqlType(p.getSqlType());
+            pr.setApiType(p.getApiType());
             pr.setPosition(p.getPosition());
             pr.setRequired(p.isRequired());
             params.add(pr);
@@ -618,21 +634,70 @@ public class MethodConfigService {
         if (params == null || params.isEmpty()) {
             return;
         }
+        boolean bySequence = useSequenceForParamId();
         int index = 0;
         for (ParamDefRequest p : params) {
             index++;
             int position = p.getPosition() == null ? index : p.getPosition();
-            jdbcTemplate.update(
-                    "INSERT INTO SP_PARAM_DEF " +
-                    "(CLIENT_CODE, METHOD_NAME, PARAM_NAME, PARAM_DIRECTION, SQL_TYPE, POSITION, REQUIRED) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    clientCode,
-                    methodName,
-                    p.getParamName(),
-                    p.getParamDirection(),
-                    p.getSqlType(),
-                    position,
-                    Boolean.TRUE.equals(p.getRequired()) ? "Y" : "N");
+            String sql;
+            Object[] args;
+            if (bySequence) {
+                // 10g 兼容建表：无 IDENTITY 列，主键显式取序列
+                sql = "INSERT INTO SP_PARAM_DEF " +
+                      "(ID, CLIENT_CODE, METHOD_NAME, PARAM_NAME, API_NAME, PARAM_DIRECTION, " +
+                      " SQL_TYPE, API_TYPE, POSITION, REQUIRED) " +
+                      "VALUES (SEQ_SP_PARAM_DEF.NEXTVAL, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                args = new Object[]{clientCode, methodName, p.getParamName(),
+                        trimToNullStatic(p.getApiName()), p.getParamDirection(), p.getSqlType(),
+                        trimToNullStatic(p.getApiType()), position,
+                        Boolean.TRUE.equals(p.getRequired()) ? "Y" : "N"};
+            } else {
+                // 存量库（12c+ 建表）的 ID 仍是 IDENTITY 列，不能显式写序列（序列可能不存在）
+                sql = "INSERT INTO SP_PARAM_DEF " +
+                      "(CLIENT_CODE, METHOD_NAME, PARAM_NAME, API_NAME, PARAM_DIRECTION, " +
+                      " SQL_TYPE, API_TYPE, POSITION, REQUIRED) " +
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                args = new Object[]{clientCode, methodName, p.getParamName(),
+                        trimToNullStatic(p.getApiName()), p.getParamDirection(), p.getSqlType(),
+                        trimToNullStatic(p.getApiType()), position,
+                        Boolean.TRUE.equals(p.getRequired()) ? "Y" : "N"};
+            }
+            jdbcTemplate.update(sql, args);
+        }
+    }
+
+    /**
+     * 判断当前库该用序列还是 IDENTITY 自增。
+     *
+     * <p>两种建表方式都要支持：
+     * <ul>
+     *   <li>新库按 10g 兼容 DDL 建表 → 有 {@code SEQ_SP_PARAM_DEF}，ID 不是 IDENTITY；</li>
+     *   <li>存量库曾按 12c DDL 建表 → ID 是 IDENTITY 列，没有序列。</li>
+     * </ul>
+     * 硬编码任一种都会让另一类库无法保存配置，因此运行期探测并缓存结果。
+     * 探测失败时默认"不用序列"，因为那是更保守的存量行为。
+     */
+    private boolean useSequenceForParamId() {
+        Boolean cached = paramIdBySequence;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            if (paramIdBySequence != null) {
+                return paramIdBySequence;
+            }
+            boolean bySequence = false;
+            try {
+                Long cnt = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM USER_SEQUENCES WHERE SEQUENCE_NAME = 'SEQ_SP_PARAM_DEF'",
+                        Long.class);
+                bySequence = cnt != null && cnt > 0;
+            } catch (RuntimeException e) {
+                log.warn("Failed to detect SEQ_SP_PARAM_DEF, fallback to identity insert: {}",
+                        e.getMessage());
+            }
+            paramIdBySequence = bySequence;
+            return bySequence;
         }
     }
 
@@ -679,6 +744,7 @@ public class MethodConfigService {
             req.setParams(params);
         }
         Set<String> seen = new LinkedHashSet<>();
+        Set<String> seenApi = new LinkedHashSet<>();
         for (int i = 0; i < params.size(); i++) {
             ParamDefRequest p = params.get(i);
             if (p == null) {
@@ -692,12 +758,41 @@ public class MethodConfigService {
             if (!seen.add(key)) {
                 throw new IllegalArgumentException("参数名重复: " + p.getParamName());
             }
+
+            // 对外参数名：可留空（等价于与过程参数名相同）
+            p.setApiName(trimToNullStatic(p.getApiName()));
+            if (p.getApiName() != null) {
+                if (p.getApiName().length() > 100) {
+                    throw new IllegalArgumentException(
+                            "对外参数名长度不能超过 100: " + p.getApiName());
+                }
+                String apiKey = p.getApiName().toUpperCase(Locale.ROOT);
+                if (!seenApi.add(apiKey)) {
+                    throw new IllegalArgumentException("对外参数名重复: " + p.getApiName());
+                }
+            }
+
             p.setParamDirection(normalizeEnumStatic(p.getParamDirection(), DIRECTIONS,
                     "params[" + i + "].paramDirection", "IN"));
             p.setSqlType(requireTextStatic(p.getSqlType(), "params[" + i + "].sqlType"));
             if (p.getSqlType().length() > 50) {
                 throw new IllegalArgumentException("sqlType 长度不能超过 50: " + p.getSqlType());
             }
+
+            // 对外类型：可留空（等价于沿用过程类型）
+            p.setApiType(trimToNullStatic(p.getApiType()));
+            if (p.getApiType() != null) {
+                if (p.getApiType().length() > 50) {
+                    throw new IllegalArgumentException(
+                            "对外类型长度不能超过 50: " + p.getApiType());
+                }
+                if (SqlTypeMapper.isCursorType(p.getApiType())) {
+                    // 游标只在过程侧有意义，对外暴露成游标类型无法序列化为 JSON
+                    throw new IllegalArgumentException(
+                            "对外类型不能为 CURSOR（仅过程侧可用）: " + p.getParamName());
+                }
+            }
+
             if (SqlTypeMapper.isCursorType(p.getSqlType())
                     && !"OUT".equalsIgnoreCase(p.getParamDirection())) {
                 throw new IllegalArgumentException("CURSOR 参数方向必须为 OUT: " + p.getParamName());
@@ -707,6 +802,21 @@ public class MethodConfigService {
             }
             if (p.getRequired() == null) {
                 p.setRequired(!"OUT".equalsIgnoreCase(p.getParamDirection()));
+            }
+        }
+
+        // 对外名与过程名交叉冲突检查：
+        // 若 A 的对外名等于 B 的过程名，入参翻译会产生歧义（到底是给 A 还是给 B），必须拒绝。
+        for (ParamDefRequest p : params) {
+            if (p.getApiName() == null) {
+                continue;
+            }
+            String apiKey = p.getApiName().toUpperCase(Locale.ROOT);
+            String procKey = p.getParamName().toUpperCase(Locale.ROOT);
+            if (!apiKey.equals(procKey) && seen.contains(apiKey)) {
+                throw new IllegalArgumentException(
+                        "对外参数名 [" + p.getApiName() + "] 与另一个参数的过程名冲突，"
+                                + "会造成绑定歧义");
             }
         }
 
@@ -861,8 +971,10 @@ public class MethodConfigService {
             ParamDefView p = new ParamDefView();
             p.setId(rs.getLong("ID"));
             p.setParamName(rs.getString("PARAM_NAME"));
+            p.setApiName(rs.getString("API_NAME"));
             p.setParamDirection(rs.getString("PARAM_DIRECTION"));
             p.setSqlType(rs.getString("SQL_TYPE"));
+            p.setApiType(rs.getString("API_TYPE"));
             int pos = rs.getInt("POSITION");
             p.setPosition(rs.wasNull() ? null : pos);
             p.setRequired("Y".equalsIgnoreCase(rs.getString("REQUIRED")));
