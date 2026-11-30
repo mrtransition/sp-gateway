@@ -79,4 +79,32 @@ class PasswordHasherTest {
         assertTrue(PasswordHasher.matches("abc123", salt, 1000, h1000));
         assertTrue(PasswordHasher.matches("abc123", salt, 2000, h2000));
     }
+
+    @Test
+    void invalidSaltLengthGivesReadableError() {
+        // 手工输入少打一个 '=' 是最常见的手误，必须给出可读原因而非 JDK 内部异常
+        IllegalArgumentException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> PasswordHasher.hash("abc123", "mGu7Kwm8pUBqPwZOcpnOw=", ITER));
+        org.junit.jupiter.api.Assertions.assertTrue(
+                ex.getMessage().contains("4 的倍数"), ex.getMessage());
+    }
+
+    @Test
+    void invalidSaltMakesLoginFailRatherThanThrow() {
+        // 库里盐损坏时应判为"密码不对"，而不是让登录接口 500
+        assertFalse(PasswordHasher.matches("abc123", "broken!", ITER, "whatever"));
+        assertFalse(PasswordHasher.matches("abc123", "", ITER, "whatever"));
+    }
+
+    @Test
+    void randomSaltIsAlwaysValidBase64() {
+        for (int i = 0; i < 50; i++) {
+            String salt = PasswordHasher.newSalt();
+            org.junit.jupiter.api.Assertions.assertEquals(0, salt.length() % 4,
+                    "盐长度必须是 4 的倍数：" + salt);
+            String hash = PasswordHasher.hash("x", salt, ITER);
+            assertTrue(PasswordHasher.matches("x", salt, ITER, hash), salt);
+        }
+    }
 }

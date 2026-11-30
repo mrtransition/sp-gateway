@@ -42,8 +42,75 @@
       首次部署默认账号 <b>admin</b> / <b>admin</b>，登录后请立即修改密码。<br>
       连续 5 次密码错误将锁定 10 分钟。
     </div>
+
+    <div class="login-tools">
+      <button type="button" class="link-btn" id="btn-hash" aria-expanded="false"
+              aria-controls="hash-panel">密码忘记？生成重置用哈希值</button>
+    </div>
   </form>
+
+  <!-- 哈希计算器：用于在浏览器本地生成可直接写库的 PWD_HASH / SALT -->
+  <section class="hash-panel" id="hash-panel" hidden aria-labelledby="hash-title">
+    <div class="hash-head">
+      <div>
+        <div class="hash-title" id="hash-title">生成重置用哈希值</div>
+        <div class="hash-sub">在浏览器本地计算，不联网、不上传，也不会发给服务端</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost" id="hash-close" aria-label="关闭">关闭</button>
+    </div>
+
+    <div class="hash-body">
+      <div class="login-field">
+        <label for="hash-password">新密码</label>
+        <input id="hash-password" type="password" placeholder="输入要重置成的新密码"
+               maxlength="128" autocomplete="new-password">
+      </div>
+
+      <div class="hash-row">
+        <div class="login-field" style="flex:1">
+          <label for="hash-iterations">迭代次数</label>
+          <input id="hash-iterations" type="number" value="120000" min="1000" step="1000">
+        </div>
+        <div class="login-field" style="flex:1">
+          <label for="hash-username">目标账号</label>
+          <input id="hash-username" type="text" value="ADMIN" maxlength="64">
+        </div>
+      </div>
+
+      <div class="login-field">
+        <label for="hash-salt">盐（Base64）<span class="hash-opt">留空则每次随机生成</span></label>
+        <div class="hash-row">
+          <input id="hash-salt" type="text" placeholder="留空自动生成" class="mono" style="flex:1">
+          <button type="button" class="btn btn-sm" id="hash-new-salt" style="flex-shrink:0">随机盐</button>
+        </div>
+      </div>
+
+      <div class="hash-actions">
+        <button type="button" class="btn btn-sm btn-primary" id="hash-run">计算哈希</button>
+        <span class="hash-note" id="hash-status"></span>
+      </div>
+
+      <div class="hash-out" id="hash-out" hidden>
+        <div class="hash-out-head">
+          <span>生成的 SQL</span>
+          <button type="button" class="btn btn-sm" id="hash-copy">复制</button>
+        </div>
+        <pre class="hash-sql" id="hash-sql"></pre>
+        <div class="hash-tip">
+          用有权限的账号执行这段 SQL 即可重置口令。执行后<b>立即用新密码登录</b>，
+          并在「用户」里改成你自己记得住的口令（会重新生成随机盐）。
+        </div>
+      </div>
+
+      <div class="hash-foot">
+        算法 <code>PBKDF2WithHmacSHA256</code>，派生 256 位，与 Java
+        <code>SecretKeyFactory</code> 结果一致（已用已知用例校验）。<br>
+        仅用于<b>忘记密码的应急恢复</b>；日常改密请登录后用「用户」功能。
+      </div>
+    </div>
+  </section>
 </div>
+<script src="pbkdf2.js"></script>
 <script src="login.js"></script>
 </body>
 </html>

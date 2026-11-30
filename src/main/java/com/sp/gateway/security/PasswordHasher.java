@@ -37,13 +37,35 @@ public final class PasswordHasher {
         return Base64.getEncoder().encodeToString(salt);
     }
 
-    /** 用给定盐与迭代次数计算派生密钥（Base64）。 */
-    public static String hash(String rawPassword, String base64Salt, int iterations) {
-        if (rawPassword == null) {
-            throw new IllegalArgumentException("密码不能为空");
+    /**
+     * 解码盐，并对格式问题给出可读错误。
+     *
+     * 典型坑：盐的 Base64 长度不是 4 的倍数（例如手工输入少打一个 '='），
+     * JDK 会抛 "Last unit does not have enough valid bits"。
+     * 这类输入错误不该表现为 500 内部错误。
+     */
+    private static byte[] decodeSalt(String base64Salt) {
+        if (base64Salt == null || base64Salt.trim().isEmpty()) {
+            throw new IllegalArgumentException("盐不能为空");
+        }
+        String s = base64Salt.trim();
+        if (s.length() % 4 != 0) {
+            throw new IllegalArgumentException(
+                    "盐不是合法的 Base64（长度 " + s.length() + " 不是 4 的倍数）: " + s);
         }
         try {
-            byte[] salt = Base64.getDecoder().decode(base64Salt);
+            return Base64.getDecoder().decode(s);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("盐不是合法的 Base64: " + s);
+        }
+    }
+
+    /** 用给定盐与迭代次数计算派生密钥（Base64）。 */
+    public static String hash(String rawPassword, String base64Salt, int iterations) {        if (rawPassword == null) {
+            throw new IllegalArgumentException("密码不能为空");
+        }
+        byte[] salt = decodeSalt(base64Salt);
+        try {
             PBEKeySpec spec = new PBEKeySpec(rawPassword.toCharArray(), salt, iterations, KEY_BITS);
             SecretKeyFactory factory = SecretKeyFactory.getInstance(ALGORITHM);
             byte[] key = factory.generateSecret(spec).getEncoded();
@@ -66,7 +88,13 @@ public final class PasswordHasher {
         if (rawPassword == null || base64Salt == null || expected == null || iterations <= 0) {
             return false;
         }
-        String actual = hash(rawPassword, base64Salt, iterations);
+        String actual;
+        try {
+            actual = hash(rawPassword, base64Salt, iterations);
+        } catch (IllegalArgumentException e) {
+            // 库里的盐/算法参数损坏时应判为"校验失败"，而不是抛 500 让登录入口报错
+            return false;
+        }
         // 常量时间比较，避免通过响应时间逐位猜测
         return MessageDigest.isEqual(
                 actual.getBytes(java.nio.charset.StandardCharsets.UTF_8),

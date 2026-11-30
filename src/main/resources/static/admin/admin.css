@@ -409,11 +409,12 @@ textarea.input{height:auto;min-height:58px;padding:7px 11px;resize:vertical;line
 
 /* ---- 登录页 ---- */
 .login-wrap{
-  min-height:100vh;display:flex;align-items:center;justify-content:center;
+  min-height:100vh;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
   padding:24px;background:var(--bg);
 }
 .login-card{
-  width:100%;max-width:372px;padding:30px 28px 24px;border-radius:14px;
+  width:100%;max-width:420px;padding:30px 28px 24px;border-radius:14px;
   background:var(--surface);border:1px solid var(--border);
   box-shadow:0 10px 34px rgba(0,0,0,.10);
 }
@@ -457,3 +458,60 @@ textarea.input{height:auto;min-height:58px;padding:7px 11px;resize:vertical;line
 .user-admin .param-table{min-width:0}
 .user-admin .param-table td{padding:6px 8px}
 .user-admin .param-table thead th{font-size:11px}
+
+/* ---- 登录页：哈希计算器 ---- */
+.login-tools{margin-top:10px;text-align:center}
+.link-btn{
+  background:none;border:none;padding:4px 6px;cursor:pointer;
+  font-size:11.5px;color:var(--accent);text-decoration:underline;
+  text-underline-offset:2px;
+}
+.link-btn:hover{color:var(--accent);opacity:.82}
+
+.hash-panel{
+  width:100%;max-width:420px;margin-top:14px;padding:20px 22px;
+  border-radius:14px;background:var(--surface);border:1px solid var(--border);
+  box-shadow:0 10px 34px rgba(0,0,0,.08);
+}
+.hash-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:16px}
+.hash-title{font-size:14px;font-weight:600;color:var(--text)}
+.hash-sub{font-size:11.5px;color:var(--faint);margin-top:2px;line-height:1.5}
+.hash-head .btn{margin-left:auto;flex-shrink:0}
+.hash-body .login-field{margin-bottom:12px}
+.hash-body .login-field label{display:flex;justify-content:space-between;align-items:baseline}
+.hash-opt{font-weight:400;color:var(--faint);font-size:11px}
+.hash-row{display:flex;gap:8px;align-items:flex-end}
+.hash-row .login-field{margin-bottom:0}
+.hash-actions{display:flex;align-items:center;gap:10px;margin:4px 0 12px}
+.hash-note{font-size:11.5px;color:var(--faint)}
+.hash-note.err{color:var(--danger)}
+.hash-note.ok{color:var(--ok)}
+
+.hash-out{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface-2)}
+.hash-out-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:8px 11px;border-bottom:1px solid var(--border);
+  font-size:11.5px;color:var(--muted);font-weight:500;
+}
+.hash-sql{
+  margin:0;padding:11px;font-family:var(--mono);font-size:11px;line-height:1.65;
+  color:var(--text);white-space:pre-wrap;word-break:break-all;
+  max-height:260px;overflow:auto;
+}
+.hash-tip{
+  padding:9px 11px;border-top:1px solid var(--border);
+  font-size:11px;line-height:1.6;color:var(--warn);
+  background:var(--warn-soft);
+}
+.hash-foot{
+  margin-top:12px;padding-top:10px;border-top:1px solid var(--border);
+  font-size:11px;line-height:1.7;color:var(--faint);
+}
+.hash-foot code{
+  font-family:var(--mono);font-size:10.5px;
+  background:var(--surface-3);padding:1px 4px;border-radius:4px;
+}
+@media (max-width:560px){
+  .hash-row{flex-direction:column;align-items:stretch}
+  .hash-panel{padding:16px}
+}

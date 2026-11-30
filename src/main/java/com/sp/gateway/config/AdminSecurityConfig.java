@@ -37,6 +37,9 @@ public class AdminSecurityConfig implements WebMvcConfigurer {
                         "/admin/login.html",
                         "/admin/admin.css",
                         "/admin/login.js",
+                        // 登录页的哈希计算器依赖此文件；不放行会导致 302 跳转、
+                        // 页面里 window.SpPbkdf2 为 undefined，功能直接失效
+                        "/admin/pbkdf2.js",
                         "/api/admin/auth/login",
                         "/api/admin/auth/captcha"
                 );

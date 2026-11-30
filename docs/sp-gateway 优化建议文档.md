@@ -2,7 +2,7 @@
 
 **文档性质**：独立优化建议 + P0 落地记录  
 **适用项目**：`https://github.com/mrtransition/sp-gateway.git`  
-**文档版本**：v1.10（P0/P1 已实施；Oracle 10g；参数名映射；配置台登录；密码重置运维说明）  
+**文档版本**：v1.11（P0/P1 已实施；Oracle 10g；参数名映射；配置台登录；登录页哈希计算器）  
 **说明**：第 2–8 章为基于项目结构分析的优化建议；第 9 章记录 P0 落地、第 10 章记录错误可见性缺陷修复、
 第 11 章记录 P1 落地、第 12 章记录 Oracle 10g 兼容性改造、第 13 章记录启动预热缺陷修复；
 P2–P3 仍为待实施建议。
@@ -1531,3 +1531,115 @@ UPDATE SP_ADMIN_USER SET FAIL_COUNT=0, LOCKED_UNTIL=NULL WHERE USERNAME='ADMIN';
 检查中发现代码注释写着「可通过 `sp-gateway.admin-init-password` 覆盖初始口令」，
 但该配置项**实际并未实现**（全仓库无任何读取点）。已在注释中删除这句误导性说明，
 改为指向本文的重置方法。文档承诺必须能在代码里找到对应实现，否则比不写更有害。
+
+---
+
+## 19. 配置台增强：登录页哈希计算器（v1.11）
+
+### 19.1 动机
+
+第 18 章给出的应急恢复方案依赖一个**固定盐**脚本，安全上存在明确缺陷：
+脚本随仓库公开，任何人都能用它把 `ADMIN` 重置为 `admin`。
+
+本轮改为：让使用者在**浏览器本地**用自己的密码算出哈希，盐每次随机，
+既解决"忘记密码"，也消除了固定盐的风险。同时不再是"改密码要会写代码"。
+
+### 19.2 关键技术决策：不用 Web Crypto
+
+直觉做法是 `crypto.subtle.deriveBits({name:'PBKDF2',...})`。但
+**`crypto.subtle` 只在安全上下文（HTTPS 或 localhost/127.0.0.1）可用**，
+而配置台实际是以 `http://<内网IP>:8081` 访问的——此时 `crypto.subtle` 为 `undefined`。
+
+若直接用，功能在真实部署环境里会**静默失效**（点按钮报错或无反应），
+而在开发机的 localhost 上却一切正常，属于典型的"本地通过、上线就坏"。
+
+因此自实现 `pbkdf2.js`（纯 JS 的 SHA-256 / HMAC / PBKDF2 / Base64），
+不依赖安全上下文。盐仍用 `crypto.getRandomValues`（不受该限制）。
+
+### 19.3 正确性验证（这是本功能的核心风险）
+
+自实现加密算法最大的风险是"算出来的值和 Java 不一致"——那样生成的哈希
+写进库后**根本无法登录**，而且很难察觉原因。
+
+验证分三层：
+
+**① SHA-256 已知向量**
+
+```text
+sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ✓
+sha256("")    = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ✓
+```
+
+**② 与 Java `SecretKeyFactory` 逐组比对**（5 组：普通口令、含特殊字符、
+含中文、单字符、40 字符长口令）——全部逐字节一致：
+
+```text
+OK  pw="admin"        c8gId4a29jAR+wS34tB+bHnRdhdmyoFVhJq6AkhrTiI=
+OK  pw="P@ssw0rd"     z76PI2Q6afmqubdSzh9Bu/i+idEu2CTUI7ibE4CPbYs=
+OK  pw="中文密码123"   i72S2vzdXquPgB0E5N5j9uK5eHF+Sn8DxUb2mYaYUWk=
+OK  pw="a"            4D0/mczE6I7rqJDFovgBwIdevMsNyCn6yozSQm7Lma4=
+OK  pw=40 字符         IOwaQOWX2GstKFNEBjIXC8MZdbBDO6RshLJWEWg/crU=
+```
+
+**③ 端到端**：用浏览器生成的哈希写入 `SP_ADMIN_USER`，再用新密码调
+`POST /api/admin/auth/login` → 返回 `200 {"code":"OK"}`。
+（随后已把测试库口令恢复为 `admin`。）
+
+### 19.4 实现
+
+| 文件 | 内容 |
+|---|---|
+| `static/admin/pbkdf2.js` | 纯 JS SHA-256 / HMAC / PBKDF2 / Base64 / UTF-8；预计算 ipad/opad 优化迭代 |
+| `static/admin/login.html` | 登录卡下方「密码忘记？生成重置用哈希值」展开面板 |
+| `static/admin/login.js` | 计算、生成 SQL、复制；迭代期间先渲染"计算中"再同步计算 |
+| `static/admin/admin.css` | 面板样式，与登录卡同宽（420px）纵向堆叠 |
+
+**安全设计**
+
+- 计算全程在本地完成，不发起任何网络请求（口令不出浏览器）；
+- 盐默认 16 字节随机（`crypto.getRandomValues`），持久化在本页输入框，不写入 cookie/localStorage；
+- 计算器入口在**登录页**（未登录可用），但不暴露任何服务端能力。
+
+### 19.5 顺带修复的两个问题
+
+**① `pbkdf2.js` 被登录拦截器挡住（302）**
+
+新增的静态资源默认落在拦截范围内，导致 `<script>` 加载被重定向，
+`window.SpPbkdf2` 为 `undefined`，功能直接不可用。已在
+`AdminSecurityConfig` 的 `excludePathPatterns` 中放行。
+
+**② 盐格式错误导致登录返回 500**
+
+手工输入的盐若不是 4 的倍数长度，JDK 抛
+`Last unit does not have enough valid bits`，被包装成 500 内部错误，
+使用者会误以为"服务坏了"。
+
+- `PasswordHasher.decodeSalt()` 增加校验，给出可读原因（"长度不是 4 的倍数"）；
+- `matches()` 捕获该异常并返回 `false`——库里的盐损坏应判为"密码不对"，
+  而不是让登录入口报 500。
+
+### 19.6 验证记录
+
+`mvn -o test` → **161 个测试通过**（本轮新增 3 个）：
+
+| 测试 | 覆盖点 |
+|---|---|
+| `invalidSaltLengthGivesReadableError` | 盐长度非法 → 可读错误而非 JDK 内部异常 |
+| `invalidSaltMakesLoginFailRatherThanThrow` | 盐损坏时 `matches` 返回 false（登录报"密码错误"而非 500） |
+| `randomSaltIsAlwaysValidBase64` | 50 次随机盐长度均为 4 的倍数且可正确往返 |
+
+**浏览器实操**：登录页 → 展开计算器 → 输入新密码 → 计算（约 560ms）→
+生成的 `PWD_HASH`/`SALT` 与 Java 一致 → 写库后新密码登录 200。
+
+### 19.7 使用建议
+
+- **日常改密**：登录后在「用户」里改，走服务端随机盐，无需用本工具；
+- **忘记密码**：优先用本工具生成（盐随机、无固定值泄露风险）；
+- **无法打开登录页**时才用 `db/reset-admin-password.sql`（固定盐，用完立刻改密）。
+
+### 19.8 已知限制
+
+- 计算是同步的，12 万次迭代约 0.5～1 秒，期间主线程阻塞（已先渲染"计算中"提示）；
+- 低端设备或提高迭代次数后耗时会线性增长，暂未改为 Web Worker；
+- 不校验口令复杂度（仅要求非空），与登录/改密接口保持一致；
+- 生成的是 `UPDATE` 语句，需由有 `SP_ADMIN_USER` 写权限的账号执行。
