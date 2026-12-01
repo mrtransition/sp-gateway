@@ -89,7 +89,7 @@ X-Client-Code 决定用哪套配置
 sqlplus <user>/<pwd>@<host>:1521/<service> @src/main/resources/schema-sp-config.sql
 ```
 
-创建 4 类对象：
+创建 3 张表 + 2 个序列 + 1 个触发器：
 
 | 对象 | 用途 |
 |---|---|
@@ -97,6 +97,7 @@ sqlplus <user>/<pwd>@<host>:1521/<service> @src/main/resources/schema-sp-config.
 | `SP_PARAM_DEF` | 参数定义表，复合外键关联主表 |
 | `SP_ADMIN_USER` | 配置台登录用户（口令仅存 PBKDF2 派生值） |
 | `SEQ_SP_PARAM_DEF` / `SEQ_SP_ADMIN_USER` | 主键序列（替代 12c 的 IDENTITY） |
+| `TRG_SP_PARAM_DEF_ID` | 从序列取 `SP_PARAM_DEF.ID`，便于手写 INSERT |
 
 ### 2. 配置连接
 
@@ -445,6 +446,7 @@ mvn test
 
 | 文档 | 内容 |
 |---|---|
+| [技术说明（TECHNICAL.md）](docs/TECHNICAL.md) | **改代码/AI 交接先看这份**：架构、约束、执行链路、易错点 |
 | [使用手册](docs/使用手册.md) | 完整配置说明、API 参考、异常排查、运维指南 |
 | [详细设计](docs/详细设计.md) | 执行链路、缓存设计、关键取舍 |
 | [服务方案](docs/服务方案.md) | 架构定位与适用场景 |
